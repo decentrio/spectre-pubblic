@@ -12,6 +12,7 @@ import { IICS20TransferMsgs } from "contracts/apps/ics20/messages/IICS20Transfer
 
 import { IAccessManaged } from "@openzeppelin-contracts/access/manager/IAccessManaged.sol";
 import { IICS20Errors } from "contracts/apps/ics20/errors/IICS20Errors.sol";
+import { IIBCERC20Errors } from "contracts/apps/ics20/errors/IIBCERC20Errors.sol";
 
 import { ICS26Router } from "contracts/core/ICS26Router.sol";
 import { ICS20Transfer } from "contracts/apps/ics20/ICS20Transfer.sol";
@@ -217,6 +218,42 @@ contract IBCAdminTest is Test, DeployAccessManagerWithRoles {
         vm.prank(unauthorized);
         vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, unauthorized));
         ics20Transfer.upgradeIBCERC20To(address(newLogic));
+    }
+
+    function test_success_createIBCERC20WithMetadata() public {
+        string memory denom = "transfer/client-0/uatom";
+
+        vm.prank(erc20Customizer);
+        address token = ics20Transfer.createIBCERC20WithMetadata("client-0", "uatom", "Cosmos Hub Atom", "ATOM", 6);
+
+        assertEq(ics20Transfer.ibcERC20Contract(denom), token);
+        assertEq(ics20Transfer.ibcERC20Denom(token), denom);
+        assertEq(IBCERC20(token).fullDenomPath(), denom);
+        assertEq(IBCERC20(token).escrow(), ics20Transfer.getEscrow("client-0"));
+        assertEq(IBCERC20(token).name(), "Cosmos Hub Atom");
+        assertEq(IBCERC20(token).symbol(), "ATOM");
+        assertEq(IBCERC20(token).decimals(), 6);
+        assertEq(IBCERC20(token).totalSupply(), 0);
+
+        // metadata is one-shot and the denom cannot be created twice
+        vm.prank(erc20Customizer);
+        vm.expectRevert(IIBCERC20Errors.IBCERC20MetadataAlreadySet.selector);
+        ics20Transfer.setIBCERC20Metadata(denom, "x", "x", 18);
+
+        vm.prank(erc20Customizer);
+        vm.expectRevert(abi.encodeWithSelector(IICS20Errors.ICS20DenomAlreadyExists.selector, denom));
+        ics20Transfer.createIBCERC20WithMetadata("client-0", "uatom", "x", "x", 18);
+    }
+
+    function test_failure_createIBCERC20WithMetadata() public {
+        address unauthorized = makeAddr("unauthorized");
+        vm.prank(unauthorized);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, unauthorized));
+        ics20Transfer.createIBCERC20WithMetadata("client-0", "uatom", "Cosmos Hub Atom", "ATOM", 6);
+
+        vm.prank(erc20Customizer);
+        vm.expectRevert(abi.encodeWithSelector(IICS20Errors.ICS20DenomNotFound.selector, ""));
+        ics20Transfer.createIBCERC20WithMetadata("client-0", "", "Cosmos Hub Atom", "ATOM", 6);
     }
 
     function test_failure_setIBCERC20Metadata() public {

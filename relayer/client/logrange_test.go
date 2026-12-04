@@ -26,12 +26,15 @@ func TestIsLogRangeRejection(t *testing.T) {
 		{"gateway", "block range too large", true},
 		{"quicknode", "eth_getLogs range limit exceeded", true},
 		{"drpc", "requested range too wide", true},
+		{"infura span", "range 143697 exceeds limit of 10000", true},
+		{"infura span containing 429 digits", "range 142900 exceeds limit of 10000", true},
 
 		// Rate limits. Several providers answer these with the SAME JSON-RPC code
 		// (-32005) they use for range limits, which is why the code is never
 		// consulted and these are checked first.
 		{"plain rate limit", "rate limit exceeded", false},
 		{"http 429", "429 Too Many Requests", false},
+		{"bare http 429", "unexpected status 429", false},
 		{"alchemy compute units", "Your app has exceeded its compute units per second capacity", false},
 		{"rate limit naming a range", "rate limit exceeded for block range queries", false},
 

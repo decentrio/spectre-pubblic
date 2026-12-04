@@ -58,6 +58,30 @@ interface IICS20TransferAccessControlled {
     )
         external;
 
+    /// @notice Pre-creates the default IBCERC20 voucher for a denom arriving over `clientId` and sets its display
+    /// metadata in the same transaction, before any voucher is minted.
+    /// @dev Without this, the voucher only comes into existence inside the first `onRecvPacket`, which mints with
+    /// the ERC20 defaults (name = symbol = full denom path, 18 decimals). Indexers such as Etherscan snapshot the
+    /// token metadata when they first see it and do not refresh it, so a later `setIBCERC20Metadata` leaves the
+    /// token permanently mis-scaled there. The resulting full denom path is exactly the one `onRecvPacket` derives:
+    /// `transfer/{clientId}/{baseDenom}`.
+    /// @dev This function requires the `ERC20_CUSTOMIZER_ROLE`
+    /// @param clientId The local (destination) client id the denom will arrive on
+    /// @param baseDenom The denom as sent by the counterparty (its trace, if any, included)
+    /// @param name_ The custom token name
+    /// @param symbol_ The custom token symbol
+    /// @param decimals_ The custom token decimals
+    /// @return The address of the created IBCERC20 contract
+    function createIBCERC20WithMetadata(
+        string calldata clientId,
+        string calldata baseDenom,
+        string calldata name_,
+        string calldata symbol_,
+        uint8 decimals_
+    )
+        external
+        returns (address);
+
     /// @notice Upgrades the implementation of the escrow beacon contract
     /// @dev The caller must be the ICS26Router admin
     /// @param newEscrowLogic The address of the new escrow logic contract

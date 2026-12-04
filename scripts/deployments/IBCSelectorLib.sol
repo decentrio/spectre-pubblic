@@ -42,9 +42,10 @@ library IBCSelectorLib {
     /// @notice The functions that can be called by the ERC20_CUSTOMIZER_ROLE in ICS20Transfer.
     /// @return An array of function selectors that can be called by the ERC20_CUSTOMIZER_ROLE.
     function erc20CustomizerSelectors() internal pure returns (bytes4[] memory) {
-        bytes4[] memory erc20CustomizerFunctions = new bytes4[](2);
+        bytes4[] memory erc20CustomizerFunctions = new bytes4[](3);
         erc20CustomizerFunctions[0] = IICS20TransferAccessControlled.setCustomERC20.selector;
         erc20CustomizerFunctions[1] = IICS20TransferAccessControlled.setIBCERC20Metadata.selector;
+        erc20CustomizerFunctions[2] = IICS20TransferAccessControlled.createIBCERC20WithMetadata.selector;
         return erc20CustomizerFunctions;
     }
 
