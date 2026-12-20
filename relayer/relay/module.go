@@ -110,6 +110,9 @@ type Module struct {
 	periodicUpdate             PeriodicUpdateFunc
 	periodicUpdateInterval     time.Duration
 	periodicUpdateInitialDelay time.Duration
+	// periodicDueIn, when set, replaces the timer schedule with a wall-clock
+	// check of the on-chain freshness (see WithPeriodicDueIn).
+	periodicDueIn PeriodicDueInFunc
 
 	// waits records how long each parked packet has been waiting, so the waiting
 	// logs report an age and not just a count. Purely observational — it never
@@ -472,17 +475,60 @@ func forcedRotationPollInterval(interval time.Duration) time.Duration {
 // waiting a full interval. A caught-up source is polled separately: no proof or
 // transaction failed, and the pinned snapshot still needs its rotation.
 func (m *Module) periodicUpdateLoop(ctx context.Context) {
-	// The first fire uses the on-chain-freshness-derived initial delay (0 = due
-	// now); every fire after that uses the full interval (a success resets the
-	// on-chain timestamp to now) or the failure backoff.
-	timer := time.NewTimer(m.periodicUpdateInitialDelay)
+	// The timer schedule arms this once with the on-chain-freshness-derived
+	// initial delay (0 = due now); every fire after that uses the full interval (a
+	// success resets the on-chain timestamp to now) or the failure backoff. The
+	// wall-clock schedule (periodicDueIn set) never uses the initial delay: its
+	// first pass reads the same on-chain freshness directly.
+	wallClock := m.periodicDueIn != nil
+	var timer *time.Timer
+	if wallClock {
+		// Stopped before it can fire, so no stale tick is left in the channel.
+		timer = time.NewTimer(time.Hour)
+		timer.Stop()
+	} else {
+		timer = time.NewTimer(m.periodicUpdateInitialDelay)
+	}
 	defer timer.Stop()
 	var backoff time.Duration // 0 = healthy; grows on consecutive failures
-	for {
+	// retryWait is a wait the previous attempt asked for explicitly (failure
+	// backoff, caught-up poll, client hold). It is owed regardless of the
+	// on-chain age, and is measured in running time like any retry spacing.
+	var retryWait time.Duration
+	wait := func(d time.Duration) bool { // false = ctx done
+		timer.Reset(d)
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-timer.C:
+			return true
+		}
+	}
+	for {
+		if wallClock {
+			if retryWait > 0 {
+				if !wait(retryWait) {
+					return
+				}
+				retryWait = 0
+			}
+			// Every attempt, including a retry, is gated on the on-chain age.
+			if w, due := m.periodicWallClockWait(ctx); !due {
+				// Decide from the chain, on the wall clock, before waiting: a wait that
+				// straddles a VM freeze must not postpone a rotation that is already due.
+				if !wait(w) {
+					return
+				}
+				continue
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+			}
+		}
+		{
 			// select picks a ready case at random, so the timer branch can win even
 			// when ctx is already done — re-check so shutdown never starts a rotation
 			// tx (the wired RotatePinnedSet does not yet honor ctx itself).
@@ -494,7 +540,11 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 			if m.clientStillHeld(ctx) {
 				next := min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
 				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
-				timer.Reset(next)
+				if wallClock {
+					retryWait = next
+				} else {
+					timer.Reset(next)
+				}
 				continue
 			}
 			next := m.periodicUpdateInterval
@@ -513,7 +563,11 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				backoff = 0
 				next = min(periodicUpdateBackoffMax, m.periodicUpdateInterval)
 				m.beats.record(workerPeriodicUpdate, "held: destination client not active; next in "+next.String())
-				timer.Reset(next)
+				if wallClock {
+					retryWait = next
+				} else {
+					timer.Reset(next)
+				}
 				continue
 			default:
 				// Exponential backoff on repeated failure (1m→15m) so a persistently
@@ -524,10 +578,47 @@ func (m *Module) periodicUpdateLoop(ctx context.Context) {
 				log.Printf("WARN [%s UpdateClient] periodic update: %v; retrying after %s", m.name, err, backoff)
 				next = min(backoff, m.periodicUpdateInterval)
 			}
+			if wallClock {
+				// A failure backoff or a caught-up poll is waited out before the next
+				// pass. After a success, wait one check interval before re-reading the
+				// on-chain age: a rotation that reports success without moving the
+				// snapshot (or a lagging read) would otherwise be resubmitted in a
+				// tight loop, since the age would still say due.
+				if err != nil {
+					retryWait = next
+				} else {
+					retryWait = periodicDueCheckInterval
+				}
+				continue
+			}
 			m.beats.record(workerPeriodicUpdate, "next in "+next.String())
 			timer.Reset(next)
 		}
 	}
+}
+
+// periodicWallClockWait reports whether the periodic update is due according to
+// the destination's on-chain freshness, and if not, how long to wait before
+// asking again: the time left until it is due, capped at the check interval so a
+// freeze that ends early is noticed within one interval of running time.
+//
+// An unreadable freshness is treated as due, the same safe direction startup
+// takes when it cannot derive the initial delay: the update itself then fails
+// and backs off if the chain is really unreachable, and a pinned set is never
+// left to decay because a read failed.
+func (m *Module) periodicWallClockWait(ctx context.Context) (time.Duration, bool) {
+	dueIn, err := m.periodicDueIn(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("WARN [%s UpdateClient] read pinned-set rotation due time: %v; treating the rotation as due", m.name, err)
+		}
+		return 0, true
+	}
+	if dueIn <= 0 {
+		return 0, true
+	}
+	m.beats.record(workerPeriodicUpdate, "next in "+dueIn.Round(time.Second).String()+" (on-chain snapshot age)")
+	return min(dueIn, periodicDueCheckInterval), false
 }
 
 // settleDelivered closes out packets the destination accepted.
