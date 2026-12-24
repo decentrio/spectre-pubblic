@@ -1,6 +1,11 @@
 package client
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+var http429 = regexp.MustCompile(`(^|[^0-9])429([^0-9]|$)`)
 
 // This file answers one question about an eth_getLogs failure: did the provider
 // refuse because we asked for too much?
@@ -29,6 +34,7 @@ var logRangeRejectionPhrases = []string{
 	"range too large",
 	"range too wide",
 	"too many blocks",
+	"exceeds limit of", // infura ("range 143697 exceeds limit of 10000")
 }
 
 // rateLimitPhrases are the neighbouring failure this must NOT be confused with.
@@ -43,7 +49,6 @@ var rateLimitPhrases = []string{
 	"rate limit",
 	"rate-limit",
 	"too many requests",
-	"429",
 	"capacity exceeded",
 	"compute unit",
 }
@@ -93,6 +98,12 @@ func IsLogRangeRejection(err error) bool {
 		if strings.Contains(msg, phrase) {
 			return false
 		}
+	}
+	// A bare HTTP status, matched as a whole number so a block count or block
+	// number that merely contains the digits ("range 142900 ...") is not read
+	// as a rate limit.
+	if http429.MatchString(msg) {
+		return false
 	}
 	for _, phrase := range logRangeRejectionPhrases {
 		if strings.Contains(msg, phrase) {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -209,6 +210,12 @@ func runCosmosToL2Engine(ctx context.Context, svc *services.Services, deps servi
 		relay.WithPendingSettlementGuard(isCosmosPendingSettled, markCosmosPendingSettled),
 		relay.WithPeriodicUpdate(periodicUpdateInterval, initialRotationDelay, func(c context.Context) error {
 			return svc.RotatePinnedSet(c, deps.Cosmos, deps.EVM, deps.IDs.CosmosOnEVM)
+		}),
+		// Schedule later rotations from the on-chain snapshot age on the wall
+		// clock, so time a suspended VM spent frozen still counts towards the
+		// 24h cadence.
+		relay.WithPeriodicDueIn(func(c context.Context) (time.Duration, error) {
+			return svc.PinnedSetRotationDueIn(c, deps.Cosmos, deps.EVM)
 		}),
 		// The enumeration backstop. The Cosmos source lists its own outstanding
 		// sends and the acknowledgements it wrote for L2 sends; it was wired on

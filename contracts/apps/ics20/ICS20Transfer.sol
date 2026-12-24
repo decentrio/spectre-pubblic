@@ -386,6 +386,36 @@ contract ICS20Transfer is
         IIBCERC20(erc20Contract).setMetadata(name_, symbol_, decimals_);
     }
 
+    /// @inheritdoc IICS20TransferAccessControlled
+    function createIBCERC20WithMetadata(
+        string calldata clientId,
+        string calldata baseDenom,
+        string calldata name_,
+        string calldata symbol_,
+        uint8 decimals_
+    )
+        external
+        restricted
+        returns (address erc20Contract)
+    {
+        require(bytes(baseDenom).length != 0, IICS20Errors.ICS20DenomNotFound(baseDenom));
+        // NOTE: encodePacked is required by the ICS20 spec (same derivation as onRecvPacket).
+        // slither-disable-next-line encode-packed-collision
+        bytes memory fullDenomPath =
+            abi.encodePacked(ICS20Lib.getDenomPrefix(ICS20Lib.DEFAULT_PORT_ID, clientId), baseDenom);
+        require(
+            address(_getICS20TransferStorage()._ibcERC20Contracts[string(fullDenomPath)]) == address(0),
+            IICS20Errors.ICS20DenomAlreadyExists(string(fullDenomPath))
+        );
+
+        // The voucher must be bound to the escrow onRecvPacket will use for this client. `_createEscrow` returns
+        // the existing one, or provisions it through the same restricted path as `createEscrow`.
+        // slither-disable-next-line reentrancy-no-eth
+        address escrow = address(_createEscrow(clientId));
+        erc20Contract = _getOrCreateIBCERC20(fullDenomPath, escrow);
+        IIBCERC20(erc20Contract).setMetadata(name_, symbol_, decimals_);
+    }
+
     /// @inheritdoc IIBCApp
     /// @dev A failure with a non-empty reason is committed by the router as an error acknowledgement, which
     /// finalizes the packet. That is the intended outcome for a packet this contract cannot process, but not for

@@ -52,6 +52,12 @@ type ClientUpdateObserver func(trustedAt time.Time)
 // error so the loop can retry sooner on failure.
 type PeriodicUpdateFunc func(ctx context.Context) error
 
+// PeriodicDueInFunc reports how long until the periodic update is next due,
+// measured on the wall clock from the destination's on-chain freshness (for the
+// SpectreClient, the pinned snapshot timestamp plus the rotation interval), and
+// 0 when it is due now.
+type PeriodicDueInFunc func(ctx context.Context) (time.Duration, error)
+
 // Option configures optional Module capabilities (timeout scanning, pending-packet
 // tracking) without breaking the base NewModule contract.
 type Option func(*Module)
@@ -120,6 +126,26 @@ func WithPeriodicUpdate(interval, initialDelay time.Duration, periodicUpdate Per
 		m.periodicUpdateInterval = interval
 		m.periodicUpdateInitialDelay = initialDelay
 	}
+}
+
+// periodicDueCheckInterval is how often the wall-clock schedule re-reads the
+// on-chain freshness. It is a var only so tests can shorten it.
+var periodicDueCheckInterval = time.Minute
+
+// WithPeriodicDueIn schedules the periodic update from the destination's
+// on-chain freshness, re-read on a short wall-clock tick, instead of from a
+// timer armed once for the whole interval.
+//
+// A Go timer counts monotonic time, which does not advance while a VM is
+// suspended or frozen between snapshot and restore. A 24h timer on a host that
+// is frozen most of the day therefore fires days late in wall-clock time, and
+// the pinned set it was meant to refresh keeps ageing. Re-reading the on-chain
+// age compares wall-clock timestamps, so frozen time counts towards the
+// deadline and the rotation runs on the first tick after the VM resumes.
+//
+// Without it the loop keeps its timer schedule.
+func WithPeriodicDueIn(dueIn PeriodicDueInFunc) Option {
+	return func(m *Module) { m.periodicDueIn = dueIn }
 }
 
 // AckDueFunc records that a receive relay succeeded and its acknowledgement is

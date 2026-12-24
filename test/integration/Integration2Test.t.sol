@@ -254,6 +254,42 @@ contract Integration2Test is Test {
         th.getValueFromEvent(IICS26Router.Noop.selector);
     }
 
+    function testFuzz_success_precreatedMetadata_recvICS20Packet(uint256 amount) public {
+        // Pre-create the voucher with display metadata on B, then receive the first packet into it
+        vm.assume(amount > 0);
+
+        string memory baseDenom = Strings.toHexString(address(integrationEnv.erc20()));
+        address precreated = ibcImplB.ics20Transfer()
+            .createIBCERC20WithMetadata(th.FIRST_CLIENT_ID(), baseDenom, "Cosmos Hub Atom", "ATOM", 6);
+
+        IBCERC20 ibcERC20 = IBCERC20(precreated);
+        // metadata is correct before the first mint, so indexers never see the 18-decimal defaults
+        assertEq(ibcERC20.totalSupply(), 0);
+        assertEq(ibcERC20.name(), "Cosmos Hub Atom");
+        assertEq(ibcERC20.symbol(), "ATOM");
+        assertEq(ibcERC20.decimals(), 6);
+
+        address user = integrationEnv.createAndFundUser(amount);
+        address receiver = integrationEnv.createUser();
+        IICS26RouterMsgs.Packet memory sentPacket =
+            ibcImplA.sendTransferAsUser(integrationEnv.erc20(), user, Strings.toHexString(receiver), amount);
+        bytes[] memory acks = ibcImplB.recvPacket(sentPacket);
+        assertEq(acks, th.SINGLE_SUCCESS_ACK(), "ack mismatch");
+
+        string memory expDenomPath = string.concat(ICS20Lib.DEFAULT_PORT_ID, "/", th.FIRST_CLIENT_ID(), "/", baseDenom);
+        assertEq(ibcImplB.ics20Transfer().ibcERC20Contract(expDenomPath), precreated, "recv must reuse the voucher");
+        assertEq(ibcERC20.balanceOf(receiver), amount, "receiver balance mismatch");
+        assertEq(ibcERC20.escrow(), ibcImplB.ics20Transfer().getEscrow(th.FIRST_CLIENT_ID()), "escrow mismatch");
+        assertEq(ibcERC20.decimals(), 6);
+
+        // the voucher round-trips back to A (burned on B, unescrowed on A)
+        IICS26RouterMsgs.Packet memory returnPacket =
+            ibcImplB.sendTransferAsUser(IERC20(precreated), receiver, Strings.toHexString(user), amount);
+        acks = ibcImplA.recvPacket(returnPacket);
+        assertEq(acks, th.SINGLE_SUCCESS_ACK(), "return ack mismatch");
+        assertEq(integrationEnv.erc20().balanceOf(user), amount, "user not refunded on A");
+    }
+
     function testFuzz_success_custom_recvICS20Packet(uint256 amount) public {
         // We will send a packet from A to B and then receive it on B
         vm.assume(amount > 0);
